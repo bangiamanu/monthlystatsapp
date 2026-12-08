@@ -210,13 +210,15 @@ function quarterCalc(q){
   const plan = (disc.plans || {})[q];
   const cats = plan ? [...new Set([...disc.cats, ...plan.lines.flatMap(l => l.cats || [l.cat])])] : disc.cats;
   const dc = cats.map(c => ({c, s: sum(c)}));
-  // A plan line's optional 'spent' (his rule, 2 Nov 2026) is a fixed amount counted as spent on that line and in the pool: used to carry a Necessities overrun into Discretionary.
-  // A plan line's optional 'add' (his rule, 8 Dec 2026) is a fixed amount added to the quarter's pool budget, available in full at once: used to carry a Necessities underspend into Discretionary.
-  const add = plan ? plan.lines.reduce((t,l)=>t+Number(l.add||0),0) : 0;
-  const dd = {B: disc.budget*3 + add, S: dc.reduce((t,x)=>t+x.s,0) + (plan ? plan.lines.reduce((t,l)=>t+Number(l.spent||0),0) : 0), E: disc.budget*3*qfrac + add};
+  const dd = {B: disc.budget*3, S: dc.reduce((t,x)=>t+x.s,0), E: disc.budget*3*qfrac};
+  // Necessities carry (his rule, 8 Dec 2026): every closed month's Necessities result (budget - spent) lands in its quarter's Discretionary.
+  // It moves only what is left: no budget, no delta. Months before config.discretionary.carryFrom do not carry.
+  const from = disc.carryFrom;
+  const cy = from ? ms.filter(m => m.id >= from).map(m => ({id: m.id, n: needCalc(m.data)})).filter(x => x.n.p.day >= x.n.p.days).map(x => ({id: x.id, v: x.n.B - x.n.S})).filter(x => Math.round(x.v) !== 0) : [];
+  const net = cy.reduce((t,x)=>t+x.v,0);
   let pl = null, un = null;
   if (plan){
-    pl = plan.lines.map(l => { const cs = l.cats || [l.cat]; const s = cs.reduce((t,c)=>t+sum(c),0) + Number(l.spent||0);
+    pl = plan.lines.map(l => { const cs = l.cats || [l.cat]; const s = cs.reduce((t,c)=>t+sum(c),0);
       return {l, cs, s, e: l.mode === "fixed" ? l.budget : l.budget*qfrac}; });
     const ub = dd.B - pl.reduce((t,x)=>t+x.l.budget,0), over = pl.reduce((t,x)=>t+Math.max(0, x.s-x.l.budget),0);
     un = {B: ub, S: over, E: ub};
@@ -228,7 +230,7 @@ function quarterCalc(q){
     for (const [n,v,k] of items){ agg[n] = agg[n] || [n,0,0]; agg[n][1] += v; agg[n][2] += k; }
   }
   for (const c in top) top[c] = Object.values(top[c]).sort((a,b)=>b[1]-a[1]).slice(0,3);
-  return {q: `Q${qn}`, r, dd, dc, cats, pl, un, top, qfrac, left: qDays-done};
+  return {q: `Q${qn}`, r, dd, dc, cats, pl, un, cy, net, top, qfrac, left: qDays-done};
 }
 
 // Running totals under each box: every month (Necessities) and every quarter (Discretionary only; rent is always covered).
@@ -247,9 +249,9 @@ function renderCum(){
   $("mcum").innerHTML = (past.length ? cumLine(`Necessities, ${shortMonth(past[0].id)} to ${shortMonth(past[past.length-1].id)}`, B, S, E) : "")
     + `<div>${shortMonth(curId)}: ${fmt(nDay)} per day left</div>`;
   const qs = [...new Set(months.map(m => qOf(m.id)))], pq = qs.slice(0,-1), curQ = qs[qs.length-1];
-  let qB=0,qS=0,qE=0; for (const q of pq){ const c = quarterCalc(q); qB+=c.dd.B; qS+=c.dd.S; qE+=c.dd.E; }
+  let qB=0,qS=0,qE=0; for (const q of pq){ const c = quarterCalc(q); qB+=c.dd.B; qS+=c.dd.S-c.net; qE+=c.dd.E; }
   const cq = quarterCalc(curQ);
-  const dDay = (cq.dd.B - cq.dd.S) / Math.max(1, cq.left);
+  const dDay = (cq.dd.B - cq.dd.S + cq.net) / Math.max(1, cq.left);
   $("qcum").innerHTML = (pq.length ? cumLine(`Discretionary, ${pq[0].slice(-2)} to ${pq[pq.length-1].slice(-2)}`, qB, qS, qE) : "")
     + `<div>${curQ.slice(-2)}: ${fmt(dDay)} per day left</div>`;
   // Yearly fees: its own row outside Necessities, Rent and Discretionary; year-to-date spend against a yearly budget, neutral bar (no pace colours).
@@ -291,7 +293,10 @@ function render(){
   $("qasof").textContent = "";
   const disc = config.discretionary;
   const qr = [row("Rent", qc.r.B, qc.r.S, qc.r.E, "total", null, null, gapOf(qc.r.E, qc.r.S)), topRow(qc.top, [config.rent.cat], "total"),
-                          row(head("disc","Discretionary"), qc.dd.B, qc.dd.S, qc.dd.E, "total", null, null, gapOf(qc.dd.E, qc.dd.S))];
+                          row(head("disc","Discretionary"), qc.dd.B, qc.dd.S-qc.net, qc.dd.E, "total", null, null, gapOf(qc.dd.E, qc.dd.S))];
+  // Carry rows: no budget, no delta; overrun red and minus, underspend green and plus.
+  const carryRows = () => qc.cy.map(({id, v}) => { const mn = new Date(Number(id.slice(0,4)), Number(id.slice(5))-1, 1).toLocaleString("en-US",{month:"long"}), o = v < 0;
+    return `<tr class="sub" data-grp="disc"${collapsed.disc?" hidden":""}><td>${o?"Overrun":"Underspend"} from ${mn}<span class="parts">${mn} Necessities ${o?"over":"under"} budget</span></td><td></td><td><span class="${o?"r":"g"}">${o?"−":"+"}${fmt(Math.abs(v))}</span></td></tr>`; });
   if (collapsed.disc) qr.push(topRow(qc.top, qc.cats, "total"));
   if (qc.pl){
     for (const {l, cs, s, e} of qc.pl){
@@ -299,11 +304,13 @@ function render(){
       qr.push(row(label, l.budget, s, e, "sub", "disc", null, l.mode === "fixed" ? null : undefined));
       qr.push(topRow(qc.top, cs, "sub", "disc"));
     }
+    qr.push(...carryRows());
     qr.push(row(`Unallocated<span class="parts">absorbs any line's overspend</span>`, qc.un.B, qc.un.S, qc.un.E, "sub", "disc", null, null));
   } else {
     for (const {c, s} of qc.dc){ qr.push(`<tr class="sub" data-grp="disc"${collapsed.disc?" hidden":""}><td>${c}</td><td></td><td>${fmt(s)} spent</td></tr>`); qr.push(topRow(qc.top, [c], "sub", "disc")); }
+    qr.push(...carryRows());
   }
-  qr.push(row("Total", qc.r.B+qc.dd.B, qc.r.S+qc.dd.S, qc.r.E+qc.dd.E, "grand"));
+  qr.push(row("Total", qc.r.B+qc.dd.B, qc.r.S+qc.dd.S-qc.net, qc.r.E+qc.dd.E, "grand", null, null, gapOf(qc.r.E+qc.dd.E, qc.r.S+qc.dd.S)));
   $("qtable").innerHTML = tbl(qr);
   bindToggles();
 }
