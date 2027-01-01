@@ -36,6 +36,11 @@ body{margin:0;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-a
 header{display:flex;flex-direction:column;gap:4px}
 h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-.01em}
 .asof{color:var(--muted);font-size:13px}
+.years{display:flex;border-bottom:1px solid var(--line)}
+.years button{font:inherit;font-size:17px;font-weight:600;flex:1;min-height:44px;padding:8px 0;margin-bottom:-1px;border:0;border-bottom:3px solid transparent;background:none;color:var(--muted);cursor:pointer}
+.years button[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.years button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.years:empty{display:none}
 .months{display:flex;gap:6px;flex-wrap:wrap}
 .months button{font:inherit;font-size:15px;padding:4px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
 .months button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--surface)}
@@ -91,8 +96,9 @@ form.lock button{font:inherit;font-weight:600;padding:10px 12px;border:0;border-
 </head>
 <body>
 <div class="wrap">
+  <div class="years" id="years" role="group" aria-label="Year"></div>
   <header>
-    <h1 id="title">2026 Budget</h1>
+    <h1 id="title">Budget</h1>
     <div class="asof" id="asof">Loading…</div>
   </header>
   <div class="months" id="months" role="group" aria-label="Month"></div>
@@ -104,7 +110,7 @@ form.lock button{font:inherit;font-weight:600;padding:10px 12px;border:0;border-
   <div class="cum" id="qcum"></div>
   <div class="fees" id="fees"></div>
   <div class="legend">
-    <div>Source: Simple view in <a href="https://docs.google.com/spreadsheets/d/1yKrmtj7UHxbCHb6mvvmmgmFUmpMAHhBlj0nc8wE-xfA/edit" target="_blank" rel="noopener">2026 Expenses</a>, refreshed by each expenses download.</div>
+    <div>Source: Simple view in <a id="src" href="https://docs.google.com/spreadsheets/d/1yKrmtj7UHxbCHb6mvvmmgmFUmpMAHhBlj0nc8wE-xfA/edit" target="_blank" rel="noopener">2026 Expenses</a>, refreshed by each expenses download.</div>
   </div>
 </div>
 
@@ -112,7 +118,23 @@ form.lock button{font:inherit;font-weight:600;padding:10px 12px;border:0;border-
 
 const $ = id => document.getElementById(id);
 const fmt = n => (n < 0 ? "-$" : "$") + Math.round(Math.abs(n)).toLocaleString("en-US");
-let config = null, months = [], selected = null, selectedQ = null;
+let base = null, config = null, months = [], year = null, selected = null, selectedQ = null;
+
+// One tab per year (his rule, 1 Jan 2027): months, quarters, running totals and fees below all read the open year only.
+// config/budget applies to every year; its years["YYYY"] field holds only what differs that year (plus the year's sheet link).
+const picks = {}; let yearPick = null;
+const yearOf = id => id.slice(0,4);
+const yearMonths = () => months.filter(m => yearOf(m.id) === year);
+function openYear(){
+  const ys = [...new Set(months.map(m => yearOf(m.id)))];
+  year = ys.includes(yearPick) ? yearPick : ys[ys.length-1];
+  config = base ? {...base, ...((base.years || {})[year] || {})} : null;
+  const ms = yearMonths(), last = ms[ms.length-1].id, k = picks[year] || (picks[year] = {});
+  selected = ms.some(m => m.id === k.m) ? k.m : last;
+  selectedQ = ms.some(m => qOf(m.id) === k.q) ? k.q : qOf(last);
+  $("years").innerHTML = ys.map(y => `<button type="button" id="y-${y}" aria-pressed="${y===year}" data-id="${y}">${y}</button>`).join("");
+  $("years").querySelectorAll("button").forEach(b => b.onclick = () => { yearPick = b.dataset.id; openYear(); renderMonths(); render(); $("y-"+year).focus(); });
+}
 
 // Necessities pacing (his rule, 19 Nov 2026): each day adds its own share of the month's plan, by weekday.
 // The weights and the lines they apply to live in config.pace (byDay keyed Sun..Sat, cats = line names); every other pace line counts each day the same.
@@ -239,25 +261,29 @@ function quarterCalc(q){
 function cumLine(label, B, S, E){
   return `<div>${label}: <span class="n"><b class="${cls(S,E,B)}">${fmt(B-S)}</b>${pct(S,B)}</span></div>`;
 }
+// A closed year (December read to its last day) shows the full-year totals only, no per-day line (his rule, 1 Jan 2027).
+const span = (a, b) => a === b ? a : `${a} to ${b}`;
 function renderCum(){
-  if (!config || !months.length) return;
-  const past = months.slice(0,-1), curId = months[months.length-1].id;
+  const ms = yearMonths();
+  if (!config || !ms.length) return;
+  const lastM = ms[ms.length-1], lp = pace(lastM.data), yearDone = lastM.id.slice(5) === "12" && lp.day >= lp.days;
+  const past = yearDone ? ms : ms.slice(0,-1), curId = lastM.id;
   let B=0,S=0,E=0; for (const m of past){ const n = needCalc(m.data); B+=n.B; S+=n.S; E+=n.E; }
-  const cur = needCalc(months[months.length-1].data);
+  const cur = needCalc(lastM.data);
   const varLeft = cur.lines.filter(x => x.l.mode !== "fixed").reduce((t,x)=>t+x.l.budget-x.s,0);
   const nDay = varLeft / Math.max(1, cur.p.days - cur.p.day);
-  $("mcum").innerHTML = (past.length ? cumLine(`Necessities, ${shortMonth(past[0].id)} to ${shortMonth(past[past.length-1].id)}`, B, S, E) : "")
-    + `<div>${shortMonth(curId)}: ${fmt(nDay)} per day left</div>`;
-  const qs = [...new Set(months.map(m => qOf(m.id)))], pq = qs.slice(0,-1), curQ = qs[qs.length-1];
+  $("mcum").innerHTML = (past.length ? cumLine(`Necessities, ${span(shortMonth(past[0].id), shortMonth(past[past.length-1].id))}`, B, S, E) : "")
+    + (yearDone ? "" : `<div>${shortMonth(curId)}: ${fmt(nDay)} per day left</div>`);
+  const qs = [...new Set(ms.map(m => qOf(m.id)))], pq = yearDone ? qs : qs.slice(0,-1), curQ = qs[qs.length-1];
   let qB=0,qS=0,qE=0; for (const q of pq){ const c = quarterCalc(q); qB+=c.dd.B; qS+=c.dd.S-c.net; qE+=c.dd.E; }
   const cq = quarterCalc(curQ);
   const dDay = (cq.dd.B - cq.dd.S + cq.net) / Math.max(1, cq.left);
-  $("qcum").innerHTML = (pq.length ? cumLine(`Discretionary, ${pq[0].slice(-2)} to ${pq[pq.length-1].slice(-2)}`, qB, qS, qE) : "")
-    + `<div>${curQ.slice(-2)}: ${fmt(dDay)} per day left</div>`;
+  $("qcum").innerHTML = (pq.length ? cumLine(`Discretionary, ${span(pq[0].slice(-2), pq[pq.length-1].slice(-2))}`, qB, qS, qE) : "")
+    + (yearDone ? "" : `<div>${curQ.slice(-2)}: ${fmt(dDay)} per day left</div>`);
   // Yearly fees: its own row outside Necessities, Rent and Discretionary; year-to-date spend against a yearly budget, neutral bar (no pace colours).
   const f = config.fees;
   if (f){
-    const fs = months.reduce((t,m)=>t+Number((m.data.spend||{})[f.cat]||0),0);
+    const fs = ms.reduce((t,m)=>t+Number((m.data.spend||{})[f.cat]||0),0);
     const w = f.budget > 0 ? Math.min(100, Math.max(0, fs/f.budget*100)) : 0;
     $("fees").innerHTML = `<div>Yearly fees: <b>${fmt(fs)}</b> / ${fmt(f.budget)}</div><div class="fbar"><span style="width:${w}%"></span></div>`;
   } else $("fees").innerHTML = "";
@@ -275,7 +301,8 @@ function render(){
   const doc = months.find(m => m.id === selected);
   if (!doc) return;
   const d = doc.data, top = d.top, n = needCalc(d), p = n.p;
-  $("title").textContent = d.month.slice(0,4) + " Budget";
+  $("title").textContent = year + " Budget";
+  if (config.sheet){ $("src").href = config.sheet; $("src").textContent = year + " Expenses"; }
   $("asof").textContent = "Through " + p.asOf.toLocaleString("en-US",{month:"long",day:"numeric"});
   const rows = [row(head("need","Necessities"), n.B, n.S, n.E, "total", null, null, gapPct(n))];
   if (collapsed.need) rows.push(topRow(top, config.necessities.flatMap(l => l.cats || [l.cat]), "total"));
@@ -317,13 +344,13 @@ function render(){
 
 // Month buttons are coloured by that month's Necessities; quarter buttons by Rent + Discretionary for the quarter.
 function renderMonths(){
-  $("months").innerHTML = months.map(m => { const n = config ? needCalc(m.data) : null;
+  $("months").innerHTML = yearMonths().map(m => { const n = config ? needCalc(m.data) : null;
     return `<button type="button" id="m-${m.id}" class="${n?gapCls(gapPct(n)):""}" aria-pressed="${m.id===selected}" data-id="${m.id}">${shortMonth(m.id)}</button>`; }).join("");
-  $("months").querySelectorAll("button").forEach(b => b.onclick = () => { selected = b.dataset.id; renderMonths(); render(); });
-  const qs = [...new Set(months.map(m => qOf(m.id)))];
+  $("months").querySelectorAll("button").forEach(b => b.onclick = () => { selected = picks[year].m = b.dataset.id; renderMonths(); render(); });
+  const qs = [...new Set(yearMonths().map(m => qOf(m.id)))];
   $("quarters").innerHTML = qs.map(q => { const c = config ? quarterCalc(q) : null;
     return `<button type="button" id="q-${q}" class="${c?cls(c.r.S+c.dd.S, c.r.E+c.dd.E, c.r.B+c.dd.B):""}" aria-pressed="${q===selectedQ}" data-id="${q}">${q.slice(-2)}</button>`; }).join("");
-  $("quarters").querySelectorAll("button").forEach(b => b.onclick = () => { selectedQ = b.dataset.id; renderMonths(); render(); });
+  $("quarters").querySelectorAll("button").forEach(b => b.onclick = () => { selectedQ = picks[year].q = b.dataset.id; renderMonths(); render(); });
 }
 
 
@@ -340,7 +367,7 @@ async function decrypt(blob, pass){
 }
 function askPass(msg){
   $("asof").textContent = "";
-  $("months").innerHTML = "";
+  $("years").innerHTML = ""; $("months").innerHTML = "";
   $("quarters").innerHTML = ""; $("qasof").textContent = ""; $("qtable").innerHTML = ""; $("mcum").innerHTML = ""; $("qcum").innerHTML = ""; $("fees").innerHTML = "";
   $("table").innerHTML = `<form class="lock" id="lock"><label for="pass">Passphrase</label><input id="pass" type="password" autocomplete="current-password" autofocus>${msg?`<div class="err">${msg}</div>`:""}<button type="submit">Open</button></form>`;
   $("lock").onsubmit = ev => { ev.preventDefault(); const p = $("pass").value; if (p){ setPass(p); load(); } };
@@ -354,12 +381,10 @@ async function load(){
   let data;
   try { data = await decrypt(blob, pass); }
   catch(e){ setPass(null); return askPass("That passphrase didn't work. Try again."); }
-  config = data.config;
+  base = data.config;
   months = Object.keys(data.months).sort().map(id => ({id, data:data.months[id]}));
   if (!months.length){ $("table").innerHTML = '<div class="msg">No spend loaded yet.</div>'; return; }
-  if (!selected || !months.some(m => m.id === selected)) selected = months[months.length-1].id;
-  if (!selectedQ || !months.some(m => qOf(m.id) === selectedQ)) selectedQ = qOf(months[months.length-1].id);
-  renderMonths(); render();
+  openYear(); renderMonths(); render();
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && getPass()) load(); });
 load();

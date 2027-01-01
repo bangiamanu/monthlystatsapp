@@ -37,6 +37,7 @@ def wfrac(ym, day, w):
 
 def need(doc, cfg):
     ym = doc["month"]; y, m = map(int, ym.split("-")); n = calendar.monthrange(y, m)[1]
+    cfg = {**cfg, **(cfg.get("years") or {}).get(ym[:4], {})}  # years["YYYY"] overrides any top-level field for that year
     a = dt.date.fromisoformat(doc["asOf"]); day = a.day if (a.year, a.month) == (y, m) else n
     sp = doc.get("spend", {}); pc = cfg.get("pace", {})
     lines = []
