@@ -66,7 +66,7 @@ def block(old, new, cfg):
     out = []
     if old["month"] != new["month"]:
         out.append(f"{old['month']} closed with {money(o['left'])} left.")
-        o = {**o, "S": 0, "left": n["B"], "delta": 0, "PE": 0, "PS": 0}
+        o = {**o, "S": 0, "left": n["B"], "delta": 0, "PE": 0, "PS": 0, "lines": [(l, 0, 0) for l, _, _ in o["lines"]]}
         old = {**old, "asOf": "start"}
     out += ["| | Spent | Left | Delta |", "|---|---|---|---|",
             f"| Last run ({old['asOf']}) | {money(o['S'])} | {money(o['left'])} | {money(o['delta'], True)} |",
